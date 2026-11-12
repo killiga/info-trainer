@@ -735,6 +735,7 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
                 <button type="button" role="radio" data-mode="adaptive" aria-checked="true">Адаптивный</button>
                 <button type="button" role="radio" data-mode="fixed" aria-checked="false">По порядку</button>
                 <button type="button" role="radio" data-mode="random" aria-checked="false">Случайный</button>
+                <button type="button" role="radio" data-mode="weak" aria-checked="false">Слабые места</button>
               </div>
               <p class="mode-note" id="modeNote"></p>
               <div class="focus-chip" id="focusChip" hidden></div>
@@ -3568,7 +3569,8 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
   const MODE_NOTE = {
     adaptive: 'Система сама выбирает тему и уровень по тому, что ученик уже знает.',
     fixed: 'Темы идут по кругу, уровень растёт с каждым кругом. Ответы на выбор не влияют.',
-    random: 'Тема и уровень выбираются случайно.'
+    random: 'Тема и уровень выбираются случайно.',
+    weak: 'Задания только из пяти самых слабых тем. Уровень зависит от освоения темы.'
   };
   const ARC = 2 * Math.PI * 52;
   let task = null, answered = false, focus = null, lastKey = '', resetTimer = 0, why = null;
@@ -3580,6 +3582,9 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
       if (focus) {
         const tp = Engine.BY_ID[focus], m = S.topics[focus].m, lv = Engine.levelFor(m);
         c = { topic: tp, level: lv, reason: `Вы выбрали тему «${tp.name}» на карте знаний. Освоение оценивается в ${pct(m)}%. Уровень сложности — ${lv}.` };
+      } else if (S.mode === 'weak') {
+        const ids = Engine.TOPICS.slice().sort((a, b) => S.topics[a.id].m - S.topics[b.id].m).slice(0, 5), tp = ids[Math.floor(r() * ids.length)], m = S.topics[tp.id].m, lv = Engine.levelFor(m);
+        c = { topic: tp, level: lv, reason: `Слабое место: тема «${tp.name}», освоено ${pct(m)}%. Это одна из пяти самых слабых тем. Уровень сложности — ${lv}.` };
       } else c = Engine.choose(S, S.mode, r);
       t = Engine.makeTask(c.topic.id, c.level, r);
       if ((t.q + (t.code || '')) !== lastKey) break;
@@ -3637,6 +3642,7 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
       $('whyDetails').hidden = false;
     } else {
       $('whyReason').textContent = mode === 'focus' ? 'Тема выбрана вручную, сравнение тем не проводится.'
+        : mode === 'weak' ? 'Берём одну из пяти тем с самым низким освоением. Чем слабее тема, тем чаще она выпадает.'
         : 'В этом режиме система не сравнивает темы. Переключитесь на адаптивный режим, чтобы увидеть расчёт.';
       $('whyDetails').hidden = true;
     }
@@ -3735,6 +3741,71 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
   function focusTopic(id) { focus = id; renderStats(); show(); }
 
   root.Trainer = { init, focusTopic, refresh: renderStats };
+})(window);
+
+(function (root) {
+  'use strict';
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const pc = x => Math.round(x * 100);
+  const plural = (n, a, b, c) => { const k = n % 100, m = n % 10; return (k > 10 && k < 20) ? c : m === 1 ? a : (m > 1 && m < 5) ? b : c; };
+  const shade = m => m >= 0.9 ? '#12776B' : m >= 0.6 ? '#3FA796' : m >= 0.4 ? '#F2A33A' : '#D9694B';
+  const label = m => m >= 0.9 ? 'освоено' : m >= 0.6 ? 'хорошо' : m >= 0.4 ? 'в работе' : 'слабо';
+
+  function ring(k, n, avg) {
+    const R = 74, C = 2 * Math.PI * R, off = C * (1 - k / n);
+    return '<svg viewBox="0 0 180 180" width="190" height="190" role="img" aria-label="Освоено ' + k + ' тем из ' + n + '">' +
+      '<circle cx="90" cy="90" r="' + R + '" fill="none" stroke="#E3ECEA" stroke-width="16"/>' +
+      '<circle cx="90" cy="90" r="' + R + '" fill="none" stroke="#12776B" stroke-width="16" stroke-linecap="round" stroke-dasharray="' + C.toFixed(1) + '" stroke-dashoffset="' + off.toFixed(1) + '" transform="rotate(-90 90 90)"/>' +
+      '<text x="90" y="88" text-anchor="middle" font-size="40" font-weight="700" fill="#102A2E">' + k + '/' + n + '</text>' +
+      '<text x="90" y="112" text-anchor="middle" font-size="13" fill="#4B6468">тем освоено</text></svg>';
+  }
+
+  function html(plan) {
+    const S = Store.state, T = Engine.TOPICS, n = T.length, d = new Date();
+    const k = Engine.mastered(S), avg = T.reduce((a, t) => a + S.topics[t.id].m, 0) / n;
+    let ok = 0, tot = 0; T.forEach(t => { ok += S.topics[t.id].ok; tot += S.topics[t.id].n; });
+    const who = Store.pref('name', '');
+    const sorted = T.slice().sort((a, b) => S.topics[a.id].m - S.topics[b.id].m);
+    const weak = sorted.slice(0, 5);
+    const bars = T.map(t => { const m = S.topics[t.id].m; return '<div class="b"><span class="n">' + esc(t.name) + '</span><span class="t"><i style="width:' + Math.max(3, pc(m)) + '%;background:' + shade(m) + '"></i></span><span class="v">' + pc(m) + '%</span></div>'; }).join('');
+    const weakHtml = weak.map(t => '<li><b>' + esc(t.name) + '</b><span>' + pc(S.topics[t.id].m) + '% · ' + label(S.topics[t.id].m) + '</span></li>').join('');
+    const ex = S.exams.slice(-8);
+    const exHtml = ex.length ? '<div class="ex">' + ex.map(e => { const p = Math.round(e.ok / e.n * 100); return '<div><i style="height:' + Math.max(6, p) + 'px"></i><b>' + p + '%</b><span>' + e.d.slice(8) + '.' + e.d.slice(5, 7) + '</span></div>'; }).join('') + '</div>' : '<p class="m">Пробных вариантов пока нет.</p>';
+    let planHtml = '<p class="m">План подготовки пока не построен. Его можно создать на вкладке «План».</p>';
+    if (plan && plan.days && plan.daysLeft > 0) {
+      const next = plan.days.filter(x => x.date > Store.today()).slice(0, 7).map(x => '<li><b>' + esc(x.dow) + ', ' + x.date.slice(8) + '.' + x.date.slice(5, 7) + '</b><span>≈ ' + x.minutes + ' мин</span></li>').join('');
+      planHtml = '<div class="kv"><div><b>' + plan.daysLeft + '</b><span>' + plural(plan.daysLeft, 'день', 'дня', 'дней') + ' до экзамена</span></div><div><b>' + plan.studyDays + '</b><span>учебных дней</span></div><div><b>' + pc(plan.now) + '%</b><span>готовность сейчас</span></div><div><b>' + pc(plan.forecast) + '%</b><span>ориентир к экзамену</span></div></div><ul class="days">' + next + '</ul>';
+    }
+    const css = '@page{size:A4;margin:12mm}*{box-sizing:border-box}body{margin:0;background:#EEF3F2;color:#102A2E;font:14px/1.45 "Segoe UI",Roboto,Arial,sans-serif}' +
+      '.bar{position:sticky;top:0;background:#102A2E;color:#fff;padding:10px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px}.bar button{background:#F2A33A;border:0;border-radius:8px;padding:8px 16px;font:600 14px inherit;cursor:pointer;color:#102A2E}' +
+      '.page{max-width:820px;margin:16px auto;background:#fff;border-radius:14px;overflow:hidden}.hd{background:#102A2E;color:#EEF3F2;padding:26px 30px;position:relative}.hd h1{margin:0 0 4px;font-size:25px}.hd p{margin:0;color:#B9CFCB}.hd i{position:absolute;right:30px;top:24px;width:46px;height:46px;border-radius:50%;background:#F2A33A}' +
+      '.sec{padding:20px 30px;border-top:1px solid #E3ECEA;break-inside:avoid}.sec h2{margin:0 0 12px;font-size:16px;color:#12776B;text-transform:uppercase;letter-spacing:.06em}' +
+      '.top{display:flex;gap:26px;align-items:center}.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;flex:1}.stats div{background:#F3F8F7;border-radius:10px;padding:10px 14px}.stats b{display:block;font-size:24px}.stats span{color:#4B6468;font-size:12px}' +
+      '.b{display:grid;grid-template-columns:230px 1fr 42px;gap:10px;align-items:center;margin:3px 0;font-size:12.5px}.t{height:9px;background:#E3ECEA;border-radius:5px;overflow:hidden}.t i{display:block;height:100%;border-radius:5px}.v{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}' +
+      '.w{list-style:none;margin:0;padding:0;display:grid;gap:8px}.w li{display:flex;justify-content:space-between;background:#FFF3E0;border-left:4px solid #F2A33A;padding:8px 12px;border-radius:8px}.w span{color:#6A4A12}' +
+      '.kv{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.kv div{background:#F3F8F7;border-radius:10px;padding:10px 12px}.kv b{display:block;font-size:22px}.kv span{font-size:12px;color:#4B6468}.days{list-style:none;margin:12px 0 0;padding:0;display:grid;grid-template-columns:repeat(2,1fr);gap:6px 18px}.days li{display:flex;justify-content:space-between;border-bottom:1px dashed #CFDDDA;padding:3px 0}' +
+      '.ex{display:flex;gap:14px;align-items:flex-end;height:130px}.ex div{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:3px;width:52px}.ex i{display:block;width:30px;background:#12776B;border-radius:6px 6px 0 0}.ex b{font-size:12px}.ex span{font-size:11px;color:#4B6468}' +
+      '.m{color:#4B6468;margin:0}.ft{padding:14px 30px;background:#F3F8F7;color:#4B6468;font-size:12px;display:flex;justify-content:space-between;gap:12px}' +
+      '@media print{body{background:#fff}.bar{display:none}.page{margin:0;border-radius:0;max-width:none}.hd,.t,.t i,.w li,.stats div,.kv div,.ex i,.ft{-webkit-print-color-adjust:exact;print-color-adjust:exact}}' +
+      '@media(max-width:640px){.top{flex-direction:column}.b{grid-template-columns:120px 1fr 38px}.kv{grid-template-columns:repeat(2,1fr)}.days{grid-template-columns:1fr}}';
+    return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Паспорт подготовки</title><style>' + css + '</style></head><body>' +
+      '<div class="bar"><span>Паспорт подготовки к ЕГЭ по информатике</span><button onclick="window.print()">Печать или сохранить в PDF</button></div>' +
+      '<div class="page"><div class="hd"><i></i><h1>Паспорт подготовки к ЕГЭ</h1><p>Информатика' + (who ? ' · ' + esc(who) : '') + ' · ' + d.toLocaleDateString('ru-RU') + '</p></div>' +
+      '<div class="sec"><div class="top">' + ring(k, n, avg) + '<div class="stats"><div><b>' + pc(avg) + '%</b><span>средняя оценка знаний</span></div><div><b>' + tot + '</b><span>решено заданий</span></div><div><b>' + (tot ? Math.round(ok / tot * 100) + '%' : '—') + '</b><span>точность ответов</span></div><div><b>' + Store.dayStreak() + '</b><span>дней занятий подряд</span></div></div></div></div>' +
+      '<div class="sec"><h2>Слабые места</h2><ul class="w">' + weakHtml + '</ul></div>' +
+      '<div class="sec"><h2>Освоение по темам</h2>' + bars + '</div>' +
+      '<div class="sec"><h2>План подготовки</h2>' + planHtml + '</div>' +
+      '<div class="sec"><h2>Пробные варианты</h2>' + exHtml + '</div>' +
+      '<div class="ft"><span>Оценка знаний считается внутри приложения и не равна баллам ЕГЭ.</span><span>Создатель: @Luxxxov</span></div></div></body></html>';
+  }
+
+  function open(plan) {
+    const url = URL.createObjectURL(new Blob([html(plan)], { type: 'text/html;charset=utf-8' }));
+    const w = window.open(url, '_blank');
+    if (!w) { const a = document.createElement('a'); a.href = url; a.download = 'pasport-podgotovki.html'; document.body.appendChild(a); a.click(); a.remove(); }
+  }
+
+  root.Passport = { open, html };
 })(window);
 
 (function (root) {
@@ -3947,6 +4018,7 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
     box.appendChild(h('div', { class: 'card pl-card' }, h('h3', {}, 'Темы по порядку'), h('p', { class: 'muted small' }, 'Сначала базовые темы, потом те, что на них опираются. Справа текущая оценка освоения.'), road));
 
     box.appendChild(h('div', { class: 'pl-btns' },
+      h('button', { class: 'btn primary', type: 'button', onclick: () => Passport.open(plan) }, 'Паспорт подготовки (печать, PDF)'),
       h('button', { class: 'btn ghost', type: 'button', onclick: () => exportTxt(plan) }, 'Скачать план (txt)'),
       h('button', { class: 'btn ghost', type: 'button', onclick: () => set('settings') }, 'Изменить дату и часы'),
       h('button', { class: 'btn ghost', type: 'button', onclick: startDiag }, 'Пройти диагностику заново')));
@@ -3977,11 +4049,11 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
     std: { name: 'Стандартный', note: 'все темы по одному заданию', q: null },
     full: { name: 'Полный', note: 'все темы и ещё три задания по слабым', q: null }
   };
-  const PER_Q = 2.5;   // минут на задание
+  const PER_Q = 235 / 27;
   let view = 'setup', ex = null, size = 'std', timed = true, tick = 0, rep = null;
 
   const plural = (n, a, b, c) => { const k = n % 100, m = n % 10; return (k > 10 && k < 20) ? c : m === 1 ? a : (m > 1 && m < 5) ? b : c; };
-  const mmss = s => { s = Math.max(0, Math.round(s)); return Math.floor(s / 60) + ':' + (s % 60 < 10 ? '0' : '') + (s % 60); };
+  const mmss = s => { s = Math.max(0, Math.round(s)); const hh = Math.floor(s / 3600), mm = Math.floor(s % 3600 / 60), ss = s % 60; return hh ? hh + ':' + (mm < 10 ? '0' : '') + mm + ':' + (ss < 10 ? '0' : '') + ss : mm + ':' + (ss < 10 ? '0' : '') + ss; };
   const levelName = p => p >= 85 ? 'высокий' : p >= 65 ? 'хороший' : p >= 40 ? 'средний' : 'начальный';
   const total = () => Engine.TOPICS.length;
 
@@ -3999,7 +4071,7 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
       do { task = Engine.makeTask(t.id, level, r); key = t.id + task.q + (task.code || ''); } while (seen[key] && ++tries < 8);
       seen[key] = 1; return task;
     });
-    return { size: sz, qs, ans: qs.map(() => ''), cur: 0, limit: Math.ceil(n * PER_Q * 60), start: Date.now(), timed };
+    return { size: sz, qs, ans: qs.map(() => ''), cur: 0, limit: Math.ceil(n * PER_Q * 60), start: Date.now(), timed, spent: qs.map(() => 0), mark: null, prev: 0 };
   }
 
   function setup() {
@@ -4017,7 +4089,7 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
         h('h3', {}, 'Пробный вариант'),
         h('p', {}, 'Вариант собирается из заданий всех тем. Ответы видны только после завершения: в конце будет отчёт по темам, слабые места и советы, что повторить. Уровень заданий растёт от первого к последнему.'),
         opts,
-        h('label', { class: 'ex-check', for: 'exTimed' }, cb, h('span', {}, 'С таймером (2,5 минуты на задание). Без таймера время только фиксируется.')),
+        h('label', { class: 'ex-check', for: 'exTimed' }, cb, h('span', {}, 'С таймером. На настоящем ЕГЭ по информатике дают 3 часа 55 минут (235 минут) на 27 заданий, это около 8,7 минуты на задание. Таймер здесь считает так же. Без таймера время только записывается.')),
         h('div', { class: 'pl-btns' }, h('button', { class: 'btn primary', type: 'button', onclick: start }, 'Начать вариант')),
         h('p', { class: 'muted small' }, 'Результат учитывается в модели знаний, как и обычные задания тренажёра.')),
       hist ? h('div', { class: 'card pl-card' }, h('h3', {}, 'Прошлые попытки'), hist) : null);
@@ -4042,7 +4114,15 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
     if (l <= 0) finish(true);
   }
 
+  function touch() {
+    if (!ex) return;
+    const now = Date.now();
+    if (ex.mark !== null) ex.spent[ex.prev] += (now - ex.mark) / 1000;
+    ex.mark = now; ex.prev = ex.cur;
+  }
+
   function run() {
+    touch();
     const q = ex.qs[ex.cur], tp = Engine.BY_ID[q.topic], n = ex.qs.length;
     const nav = h('div', { class: 'ex-nav', role: 'group', 'aria-label': 'Номера заданий' });
     ex.qs.forEach((_, i) => nav.appendChild(h('button', { type: 'button', class: 'nbtn' + (i === ex.cur ? ' cur' : '') + (ex.ans[i].trim() ? ' done' : ''), 'aria-label': 'Задание ' + (i + 1) + (ex.ans[i].trim() ? ', есть ответ' : ''), 'aria-current': i === ex.cur ? 'true' : null, onclick: () => { ex.cur = i; render(); } }, i + 1)));
@@ -4073,7 +4153,7 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
   }
 
   function finish(byTime) {
-    clearInterval(tick); tick = 0;
+    clearInterval(tick); tick = 0; touch();
     const S = Store.state, sec = Math.min(ex.limit * (ex.timed ? 1 : 3), Math.round((Date.now() - ex.start) / 1000));
     const by = {}, before = {}, rows = [];
     Engine.TOPICS.forEach(t => { before[t.id] = S.topics[t.id].m; });
@@ -4083,14 +4163,20 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
       if (good) ok++;
       const b = by[q.topic] || (by[q.topic] = [0, 0]); b[1]++; if (good) b[0]++;
       if (a) { Engine.update(S, q.topic, good); Store.logAnswer(q.topic, good); }
-      rows.push({ q, a, good });
+      rows.push({ q, a, good, sec: ex.spent[i] });
     });
     const after = {}; Engine.TOPICS.forEach(t => { after[t.id] = S.topics[t.id].m; });
     S.exams.push({ d: Store.today(), n: ex.qs.length, ok, sec, limit: ex.limit, by });
     if (S.exams.length > 20) S.exams.shift();
     Store.save();
-    rep = { n: ex.qs.length, ok, sec, limit: ex.limit, timed: ex.timed, by, before, after, rows, byTime, at: new Date() };
+    rep = { spent: ex.spent.slice(), n: ex.qs.length, ok, sec, limit: ex.limit, timed: ex.timed, by, before, after, rows, byTime, at: new Date() };
     ex = null; view = 'report'; render();
+  }
+
+  function slowest(r) {
+    let k = 0; r.rows.forEach((x, i) => { if (x.sec > r.rows[k].sec) k = i; });
+    const x = r.rows[k], norm = Math.round(PER_Q * 60);
+    return h('p', { class: 'muted small' }, 'Дольше всего заняло задание ' + (k + 1) + ' («' + Engine.BY_ID[x.q.topic].name + '»): ' + mmss(x.sec) + '. Норма на ЕГЭ — около ' + mmss(norm) + ' на задание.');
   }
 
   function weakSpots(r) {
@@ -4121,7 +4207,7 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
     else weak.appendChild(h('p', {}, 'Ошибок нет.'));
     const det = h('details', { class: 'ex-det' }, h('summary', {}, 'Разбор каждого задания'));
     r.rows.forEach((x, i) => {
-      const it = h('div', { class: 'ex-it ' + (x.good ? 'ok' : 'bad') }, h('b', {}, (i + 1) + '. ' + Engine.BY_ID[x.q.topic].name + ' — ' + (x.good ? 'верно' : x.a ? 'неверно' : 'нет ответа')), h('p', {}, x.q.q));
+      const it = h('div', { class: 'ex-it ' + (x.good ? 'ok' : 'bad') }, h('b', {}, (i + 1) + '. ' + Engine.BY_ID[x.q.topic].name + ' — ' + (x.good ? 'верно' : x.a ? 'неверно' : 'нет ответа') + ', ' + mmss(x.sec)), h('p', {}, x.q.q));
       if (x.q.code) { const c = h('div', { class: 'code' + (x.q.table ? ' nolines' : '') }); c.innerHTML = Util.highlight(x.q.code); it.appendChild(c); }
       it.append(h('p', { class: 'muted' }, 'Ваш ответ: ' + (x.a || '—') + '. Правильный: ' + x.q.a + '.'), h('p', {}, x.q.e));
       det.appendChild(it);
@@ -4134,7 +4220,9 @@ table.tt tr.T td { background: rgba(var(--acc-rgb), .12); }
           h('div', {}, h('dt', {}, 'Верно'), h('dd', { class: 'num' }, r.ok + ' из ' + r.n)),
           h('div', {}, h('dt', {}, 'Результат'), h('dd', { class: 'num' }, p + '%')),
           h('div', {}, h('dt', {}, 'Время'), h('dd', { class: 'num' }, mmss(r.sec) + (r.timed ? ' из ' + mmss(r.limit) : ''))),
+          h('div', {}, h('dt', {}, 'На задание'), h('dd', { class: 'num' }, mmss(r.sec / r.n))),
           h('div', {}, h('dt', {}, 'Уровень'), h('dd', {}, levelName(p)))),
+        slowest(r),
         h('p', { class: 'muted small' }, 'Уровень — по шкале приложения, а не баллы ЕГЭ: пробные варианты строятся генератором и не равны настоящему экзамену.'),
         h('p', {}, advice(r, p))),
       h('div', { class: 'card pl-card' }, h('h3', {}, 'Результаты по темам'), h('div', { class: 't-wrap' }, tbl)),
